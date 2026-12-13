@@ -355,6 +355,11 @@ impl Directory {
         self.agents.keys()
     }
 
+    /// Number of symbols ever observed in the directory.
+    pub fn symbol_count(&self) -> usize {
+        self.symbols.len()
+    }
+
     /// The task an agent registered with (first line of its ticket).
     pub fn task_of(&self, agent: &AgentId) -> Option<&str> {
         self.agents.get(agent).and_then(|e| e.task.as_deref())
