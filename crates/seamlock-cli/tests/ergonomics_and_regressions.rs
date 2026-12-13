@@ -11,7 +11,7 @@ use seamlock_git::Repo;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,6 +28,22 @@ fn git(dir: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// The python interpreter this machine can run ("python3", "python", or the
+/// Windows `py` launcher).
+fn python() -> &'static str {
+    if cfg!(windows) {
+        let ok = Command::new("python")
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if ok { "python" } else { "py" }
+    } else {
+        "python3"
+    }
 }
 
 fn post_edit(shared: &Shared, agent: &str, file: &Path) -> String {
@@ -417,9 +433,13 @@ fn mcp_tools_worktrees_and_smart_merge_end_to_end() {
 
     // 3. `seamlock_smart_merge` union-merges `b/mul` and `b/sub` cleanly and bisects `b/sub` as the test culprit!
     let test_cmd = if cfg!(windows) {
-        r#"python -c "import calc; assert calc.mul(2, 3) == 6; assert (not hasattr(calc, 'sub')) or calc.sub(5, 3) == 2""#
+        format!(
+            r#"{} -c "import calc; assert calc.mul(2, 3) == 6; assert (not hasattr(calc, 'sub')) or calc.sub(5, 3) == 2""#,
+            python()
+        )
     } else {
         "python3 -c 'import calc; assert calc.mul(2, 3) == 6; assert (not hasattr(calc, \"sub\")) or calc.sub(5, 3) == 2'"
+            .to_owned()
     };
     let merge_out = mcp::dispatch(
         &cfg,

@@ -7,7 +7,7 @@ use seamlock_git::Repo;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,6 +26,22 @@ fn git(dir: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// The python interpreter this machine can run ("python3", "python", or the
+/// Windows `py` launcher).
+fn python() -> &'static str {
+    if cfg!(windows) {
+        let ok = Command::new("python")
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if ok { "python" } else { "py" }
+    } else {
+        "python3"
+    }
 }
 
 fn edit(shared: &Shared, agent: &str, wt: &Path, text: &str) -> String {
@@ -519,15 +535,18 @@ fn lean_scenario(lean: bool, owner_check: &str) -> (Option<String>, String) {
 #[test]
 fn lean_hand_off_that_breaks_nothing_needs_no_turn() {
     let check = if cfg!(windows) {
-        r#"python -c "import sys; sys.exit(0 if 'def c' in open('m.py').read() else 1)""#
+        format!(
+            r#"{} -c "import sys; sys.exit(0 if 'def c' in open('m.py').read() else 1)""#,
+            python()
+        )
     } else {
-        "grep -q 'def c' m.py"
+        "grep -q 'def c' m.py".to_owned()
     };
-    let (decision, merged) = lean_scenario(true, check);
+    let (decision, merged) = lean_scenario(true, &check);
     assert_eq!(decision, None, "no turn expected");
     assert!(merged.contains("def c():") && merged.contains("def d():"), "{merged}");
     // Without lean, the same hand-off costs the agent a turn.
-    let (decision, _) = lean_scenario(false, check);
+    let (decision, _) = lean_scenario(false, &check);
     assert!(decision.expect("turn").contains("both additions are kept"));
 }
 
@@ -536,11 +555,14 @@ fn lean_hand_off_that_breaks_nothing_needs_no_turn() {
 #[test]
 fn lean_hand_off_that_breaks_a_test_gets_a_turn() {
     let check = if cfg!(windows) {
-        r#"python -c "import sys; sys.exit(1 if 'def d' in open('m.py').read() else 0)""#
+        format!(
+            r#"{} -c "import sys; sys.exit(1 if 'def d' in open('m.py').read() else 0)""#,
+            python()
+        )
     } else {
-        "! grep -q 'def d' m.py"
+        "! grep -q 'def d' m.py".to_owned()
     };
-    let (decision, _) = lean_scenario(true, check);
+    let (decision, _) = lean_scenario(true, &check);
     let reason = decision.expect("turn");
     assert!(reason.contains("passed before the merge and fail now"), "{reason}");
     // The message says what came in, so the agent need not look it up.
@@ -968,11 +990,18 @@ fn lean_check_sends_an_agent_back_only_for_failures_it_caused() {
         fs::write(root.join("m.py"), BASE).unwrap();
         fs::write(root.join("base.txt"), "x").unwrap();
         // Fails `t_peer` until a teammate adds peer.txt; fails `t_base` if base.txt is gone.
-        fs::write(
-            root.join("check.sh"),
-            "s=0\n[ -f peer.txt ] || { echo 'FAILED tests::t_peer - missing'; s=1; }\n[ -f base.txt ] || { echo 'FAILED tests::t_base - gone'; s=1; }\nexit $s\n",
-        )
-        .unwrap();
+        let (check_script, check_cmd) = if cfg!(windows) {
+            (
+                "check.bat",
+                "@echo off\r\nset s=0\r\nif not exist peer.txt (echo FAILED tests::t_peer - missing& set s=1)\r\nif not exist base.txt (echo FAILED tests::t_base - gone& set s=1)\r\nexit /b %s%\r\n",
+            )
+        } else {
+            (
+                "check.sh",
+                "s=0\n[ -f peer.txt ] || { echo 'FAILED tests::t_peer - missing'; s=1; }\n[ -f base.txt ] || { echo 'FAILED tests::t_base - gone'; s=1; }\nexit $s\n",
+            )
+        };
+        fs::write(root.join(check_script), check_cmd).unwrap();
         git(&root, &["add", "."]);
         git(&root, &["commit", "-q", "-m", "base"]);
         let repo = Repo::open(&root).unwrap();
@@ -989,7 +1018,11 @@ fn lean_check_sends_an_agent_back_only_for_failures_it_caused() {
         let wt = tmp.path().join("wt").join("a");
         repo.worktree_add(&wt, "b/a", &base).unwrap();
         st.add_agent("a", wt.clone(), "b/a".into(), "task");
-        st.agents.get_mut("a").unwrap().check = Some("sh check.sh".into());
+        st.agents.get_mut("a").unwrap().check = Some(if cfg!(windows) {
+            "check.bat".into()
+        } else {
+            "sh check.sh".into()
+        });
         let shared: Shared = Arc::new(Mutex::new(st));
         edit(&shared, "a", &wt, &BASE.replace("return 1", "return 10"));
         if breaks_base_test {
